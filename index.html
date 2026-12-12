@@ -40,6 +40,8 @@
     border-radius:8px;border:1px solid rgba(255,255,255,.3);background:rgba(0,0,0,.3);pointer-events:none}
   #wheelUI{position:fixed;left:calc(max(12px,env(safe-area-inset-left)) + 96px);bottom:14px;width:150px;height:150px;border-radius:50%;
     border:10px solid rgba(255,255,255,.28);display:none;touch-action:none}
+  #wheelUI.ind{width:86px;height:86px;border-width:7px;opacity:.55;pointer-events:none}
+  #wheelUI.ind::after{height:14px;top:-4px}
   #wheelUI::after{content:"";position:absolute;left:50%;top:-6px;width:6px;height:22px;margin-left:-3px;background:rgba(255,210,80,.9);border-radius:3px}
   .overlay{position:fixed;inset:0;background:rgba(10,12,16,.94);display:flex;align-items:center;justify-content:center;z-index:20}
   .card{max-width:660px;width:calc(100% - 32px);max-height:calc(100% - 24px);overflow:auto;padding:16px 18px;border-radius:14px;background:#171a21;border:1px solid #2b303b;user-select:text}
@@ -96,7 +98,7 @@
       <li>Порядок: ремень → сцепление в пол → ключ → 1-я → ручник вниз → плавно отпускать сцепление.</li>
       <li><b>Маршрут</b>: прямо через переход на эстакаду, остановка у линии наверху, затем налево к поворотам 90°. Мини-карта справа вверху.</li>
     </ul>
-    <p>Наезд на бордюр останавливает машину, колесо на сплошной линии — ошибка. «Салон» вверху переключает вид: салон, сзади, сверху.</p>
+    <p>Наезд на бордюр останавливает машину, колесо на сплошной линии — ошибка. «Салон» вверху переключает вид: салон, сзади, сверху (нос машины всегда вверх). Вверху экрана — виртуальные зеркала; размер и отключение в ⚙.</p>
     <p style="opacity:.7">На компьютере: ←→ руль, ↑ газ, ↓ тормоз, Пробел сцепление, 1–5/R/N передачи, E ключ, H ручник, B ремень, V вид.</p>
     <button class="bigbtn" id="bStart">Начать</button>
   </div>
@@ -111,6 +113,8 @@
     <div id="setSeat"></div>
     <div class="sec">Зеркала</div>
     <div id="setMirror"></div>
+    <div class="row"><label>Виртуальные зеркала на экране</label><div class="seg" id="segVM"><button data-v="1">Да</button><button data-v="0">Нет</button></div></div>
+    <div id="setVM"></div>
     <div class="sec">Руль</div>
     <div class="row"><label>Способ</label><div class="seg" id="segSteer"><button data-v="gyro">Гироскоп</button><button data-v="wheel">Экранный руль</button></div></div>
     <div id="setSteer"></div>
@@ -132,8 +136,8 @@
 const DEF = {
   seatZ:0, seatY:0, seatX:0, fov:62, lookSens:1.0,
   mirL:0, mirR:0, mirC:0, mirPitch:0,
-  steerMode:'gyro', gyroMax:40, dead:2, invert:0,
-  lookReturn:1, toast:1, debug:1, minimap:1
+  steerMode:'gyro', gyroMax:40, dead:2, invert:0, steerSpeed:650, gyroCurve:1.3,
+  lookReturn:1, toast:1, debug:1, minimap:1, vmirrors:1, vmSize:1, topH:11
 };
 let S = Object.assign({}, DEF);
 try{ const s = JSON.parse(localStorage.getItem('avtodrom_proto')||'null'); if(s) Object.assign(S,s); }catch(e){}
@@ -293,7 +297,8 @@ function update(dt){
 
   if(input.kbSteer!==0){ kbWheel = clamp(kbWheel+input.kbSteer*dt*1.4,-1,1); st.steerTarget=kbWheel; }
   else { const s=steerInput(); if(s!==null) { st.steerTarget=s; kbWheel=s; } else { kbWheel*=Math.pow(0.02,dt); st.steerTarget=kbWheel; } }
-  const maxRate=2.2*dt;
+  // руль крутится не быстрее ~650°/с, как руками с гидроусилителем (было ~1200°/с — руль «щёлкал» в упор)
+  const maxRate=S.steerSpeed/CAR.wheelLockDeg*dt;
   st.steerWheel += clamp(st.steerTarget-st.steerWheel,-maxRate,maxRate);
 
   if(st.cranking>0){ st.cranking-=dt; if(st.cranking<=0){ st.cranking=0; if(st.gear==='N'||st.clutch>0.85){ st.running=true; st.rpm=Math.max(st.rpm,1150); ignBtn(); msg('Двигатель запущен'); } } }
@@ -347,8 +352,16 @@ document.getElementById('scene').appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xa9cbe8);
 scene.fog = new THREE.Fog(0xa9cbe8, 80, 260);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x5a6470, 0.85));
-const sun = new THREE.DirectionalLight(0xffffff, 0.7); sun.position.set(40,80,30); scene.add(sun);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x4a5560, 0.62));
+const sun = new THREE.DirectionalLight(0xfff6e8, 0.48); sun.position.set(40,80,30); scene.add(sun);
+// шумовая текстура для асфальта и травы (координаты по миру, 1 повтор на 4 м)
+function noiseTex(base, amp, seed){
+  const c=document.createElement('canvas'); c.width=c.height=256; const g=c.getContext('2d'); const im=g.createImageData(256,256);
+  let s=seed; const r=()=>{ s=(s*16807)%2147483647; return s/2147483647; };
+  for(let i=0;i<256*256;i++){ const v=Math.round(base+(r()-0.5)*amp + (r()<0.02?(r()-0.5)*amp*2:0)); im.data[i*4]=im.data[i*4+1]=im.data[i*4+2]=clamp(v,0,255); im.data[i*4+3]=255; }
+  g.putImageData(im,0,0); const t=new THREE.CanvasTexture(c); t.wrapS=t.wrapT=THREE.RepeatWrapping; t.anisotropy=4; return t;
+}
+const TEX_ASPH=noiseTex(236,38,11), TEX_GRASS=noiseTex(228,70,29);
 
 const camera = new THREE.PerspectiveCamera(S.fov, 2, 0.05, 500);
 camera.rotation.order='YXZ';
@@ -388,14 +401,22 @@ function polyFill(o,holes,h,col,acc){
   all.forEach(p=>{ acc.pos.push(p[0], gh(p[0],p[1])+h, -p[1]); acc.col.push(col[0],col[1],col[2]); });
   faces.forEach(f=>acc.idx.push(base+f[0],base+f[1],base+f[2]));
 }
-function flatMesh(acc, offset){
+function flatMesh(acc, offset, tex){
+  // все треугольники лицом вверх: иначе освещается обратная сторона и белая краска выглядит серой
+  const P=acc.pos, I=acc.idx;
+  for(let i=0;i<I.length;i+=3){
+    const a=I[i]*3, b=I[i+1]*3, c=I[i+2]*3;
+    const ny=(P[b+2]-P[a+2])*(P[c]-P[a]) - (P[b]-P[a])*(P[c+2]-P[a+2]);
+    if(ny<0){ const t=I[i+1]; I[i+1]=I[i+2]; I[i+2]=t; }
+  }
   const g=new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(acc.pos,3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(acc.col,3));
   const nrm=new Float32Array(acc.pos.length); for(let i=1;i<nrm.length;i+=3) nrm[i]=1;
   g.setAttribute('normal', new THREE.BufferAttribute(nrm,3));
-  g.setIndex(acc.idx);
-  const m=new THREE.MeshLambertMaterial({vertexColors:true, side:THREE.DoubleSide});
+  if(tex){ const uv=new Float32Array(acc.pos.length/3*2); for(let i=0,j=0;i<P.length;i+=3,j+=2){ uv[j]=P[i]/4; uv[j+1]=P[i+2]/4; } g.setAttribute('uv', new THREE.BufferAttribute(uv,2)); }
+  g.setIndex(I);
+  const m=new THREE.MeshLambertMaterial({vertexColors:true, side:THREE.FrontSide, map:tex||null});
   if(offset){ m.polygonOffset=true; m.polygonOffsetFactor=-offset; m.polygonOffsetUnits=-offset*2; }
   const mesh=new THREE.Mesh(g,m); scene.add(mesh); return mesh;
 }
@@ -404,10 +425,10 @@ function flatMesh(acc, offset){
 const grass=new THREE.Mesh(new THREE.PlaneGeometry(800,800), mat(0x7d9455)); grass.rotation.x=-Math.PI/2; grass.position.y=-0.03; scene.add(grass);
 const dirt=new THREE.Mesh(new THREE.PlaneGeometry(104,144), mat(0x9a8e74)); dirt.rotation.x=-Math.PI/2; dirt.position.set(0,-0.02,0); scene.add(dirt);
 const OUTER = closeRing(LAYOUT.curbs.find(c=>c.outer).p);
-{ const a=Acc(); polyFill(OUTER,[],0,hex3(0x4b4e53),a); flatMesh(a,0); }
+{ const a=Acc(); polyFill(OUTER,[],0,hex3(0x4a4c52),a); flatMesh(a,0,TEX_ASPH); }
 
 /* --- острова (газон) и бордюры --- */
-{ const a=Acc(); LAYOUT.islands.forEach(p=>polyFill(p,[],0.15,hex3(0x5c8f3e),a)); flatMesh(a,0); }
+{ const a=Acc(); LAYOUT.islands.forEach(p=>polyFill(p,[],0.15,hex3(0x55823a),a)); flatMesh(a,0,TEX_GRASS); }
 (function buildCurbs(){
   const pos=[], col=[], W=0.24, H=0.15;
   const Y=C.y, Wc=[0.92,0.92,0.9];
@@ -514,11 +535,13 @@ cbox(1.62,0.05,0.75,cBody,0,0.96,1.75);
 cbox(CAR.width-0.08,0.26,0.42,cDash,0,0.86,-0.72);
 cbox(0.55,0.04,0.2,cDash,-0.37,1.1,-0.6);
 cbox(0.05,0.65,3.0,cTrim,-halfW,0.65,0); cbox(0.05,0.65,3.0,cTrim,halfW,0.65,0);
-function pillar(x,side){
-  const g=new THREE.BoxGeometry(0.07,0.75,0.08); const p=new THREE.Mesh(g,mat(cTrim));
-  p.position.set(x,1.2,-0.55+cz); p.rotation.x=-0.78; p.rotation.z=side*0.12; body.add(p);
+// стойка A: тонкая, от основания лобового стекла вверх-назад к крыше (раньше закрывала боковые зеркала)
+function pillar(s){
+  const a=new THREE.Vector3(s*0.82,0.98,-0.95+cz), b=new THREE.Vector3(s*0.70,1.43,-0.36+cz);
+  const len=a.distanceTo(b), p=new THREE.Mesh(new THREE.BoxGeometry(0.06,0.06,len), mat(cTrim));
+  p.position.copy(a).add(b).multiplyScalar(0.5); p.lookAt(b); body.add(p);
 }
-pillar(-0.78,1); pillar(0.78,-1);
+pillar(-1); pillar(1);
 cbox(0.07,0.5,0.1,cTrim,-halfW+0.02,1.2,0.35); cbox(0.07,0.5,0.1,cTrim,halfW-0.02,1.2,0.35);
 cbox(0.1,0.5,0.35,cTrim,-halfW+0.04,1.2,1.25); cbox(0.1,0.5,0.35,cTrim,halfW-0.04,1.2,1.25);
 cbox(0.52,0.12,0.5,cSeat,-0.37,0.55,0.25); cbox(0.52,0.62,0.12,cSeat,-0.37,0.9,0.55);
@@ -526,10 +549,41 @@ cbox(0.52,0.12,0.5,cSeat,0.37,0.55,0.25); cbox(0.52,0.62,0.12,cSeat,0.37,0.9,0.5
 cbox(1.4,0.55,0.15,cSeat,0,0.85,1.45);
 cbox(1.5,0.04,0.35,cTrim,0,1.12,1.6);
 // снаружи: колёса и низ кузова (видны в виде сзади и сверху)
+/* --- кузов снаружи (виден в видах «Сзади», «Сверху» и в боковых зеркалах) ---
+   Профиль сбоку: u — метры от заднего бампера вперёд, h — высота. Седан ~ Cobalt: 4,48 м, свесы 1,0 / 0,86 м. */
 const outside = new THREE.Group(); car.add(outside);
-{ const sk=box(CAR.width,0.42,CAR.length,cBody); sk.position.set(0,0.45,-CAR.wheelbase/2+0.07); outside.add(sk);
-  const wg=new THREE.CylinderGeometry(CAR.wheelR,CAR.wheelR,0.2,16); wg.rotateZ(Math.PI/2);
-  [[-1,0],[1,0],[-1,1],[1,1]].forEach(([s,f])=>{ const w=new THREE.Mesh(wg,mat(0x151515)); w.position.set(s*CAR.track/2,CAR.wheelR,-f*CAR.wheelbase); outside.add(w); }); }
+const frontWheels=[];
+(function buildBody(){
+  const REAR=1.0;   // задний свес: от бампера до задней оси
+  const toZ=u=>REAR-u;  // задняя ось в z=0, нос в −Z
+  function extrude(prof, width, color, opts){
+    const sh=new THREE.Shape(); prof.forEach(([u,h],i)=> i? sh.lineTo(toZ(u),h) : sh.moveTo(toZ(u),h));
+    const g=new THREE.ExtrudeGeometry(sh,{depth:width, bevelEnabled:true, bevelThickness:0.06, bevelSize:0.05, bevelSegments:2, curveSegments:4});
+    g.rotateY(-Math.PI/2); g.translate(width/2,0,0);   // профиль лежал в плоскости XY: x→z
+    const m=new THREE.Mesh(g, new THREE.MeshLambertMaterial(Object.assign({color},opts||{}))); outside.add(m); return m;
+  }
+  // нижняя часть кузова
+  extrude([[0.05,0.30],[0,0.55],[0.04,0.80],[0.2,0.94],[0.95,0.98],[3.25,0.98],[4.15,0.86],[4.44,0.74],[4.48,0.52],[4.42,0.30],[3.85,0.26],[0.6,0.26]], CAR.width-0.1, 0xeef0f2);
+  // стёкла (тёмные) и крыша
+  extrude([[0.95,0.97],[1.55,1.40],[2.7,1.42],[3.3,0.97]], CAR.width-0.36, 0x26313b);
+  const roof=new THREE.Mesh(new THREE.BoxGeometry(CAR.width-0.38,0.04,1.05), mat(0xeef0f2)); roof.position.set(0,1.45,toZ(2.12)); outside.add(roof);
+  // стойки по бокам окон
+  [-1,1].forEach(s=>{ const b=box(0.04,0.42,0.07,0xeef0f2); b.position.set(s*(CAR.width/2-0.2),1.2,toZ(2.15)); outside.add(b); });
+  // фары, фонари, решётка
+  [-1,1].forEach(s=>{
+    const hl=box(0.34,0.1,0.06,0xe9eef5); hl.position.set(s*0.58,0.74,toZ(4.5)); outside.add(hl);
+    const tl=box(0.32,0.14,0.06,0xb3191f); tl.position.set(s*0.6,0.82,toZ(-0.02)); outside.add(tl);
+    const mir=box(0.08,0.12,0.18,0xeef0f2); mir.position.set(s*(CAR.width/2+0.07),1.04,toZ(3.25)); outside.add(mir);
+  });
+  const grill=box(0.7,0.12,0.05,0x30343a); grill.position.set(0,0.6,toZ(4.5)); outside.add(grill);
+  // колёса: шина + диск; передние поворачиваются
+  const tg=new THREE.CylinderGeometry(CAR.wheelR,CAR.wheelR,0.2,18); tg.rotateZ(Math.PI/2);
+  const rg=new THREE.CylinderGeometry(CAR.wheelR*0.62,CAR.wheelR*0.62,0.21,14); rg.rotateZ(Math.PI/2);
+  [[-1,0],[1,0],[-1,1],[1,1]].forEach(([s,f])=>{
+    const w=new THREE.Group(); w.add(new THREE.Mesh(tg,mat(0x161616))); w.add(new THREE.Mesh(rg,mat(0xa9afb6)));
+    w.position.set(s*CAR.track/2,CAR.wheelR,-f*CAR.wheelbase); outside.add(w); if(f) frontWheels.push(w);
+  });
+})();
 outside.visible=false;
 const knob=new THREE.Mesh(new THREE.SphereGeometry(0.035,12,10), mat(0x111111)); knob.position.set(0,0.82,-0.25+cz); body.add(knob);
 const stick=box(0.015,0.2,0.015,0x333333); stick.position.set(0,0.72,-0.25+cz); body.add(stick);
@@ -602,10 +656,11 @@ function makeMirror(name,w,h,x,y,z,baseYaw,basePitch,res){
   const mobj={name,grp,cam,rt,baseYaw,basePitch,w,h};
   mirrors.push(mobj); return mobj;
 }
-const mL=makeMirror('L',0.17,0.11,-halfW-0.12,1.0,-0.62,0.27,-0.08,[256,128]);
-const mR=makeMirror('R',0.17,0.11,halfW+0.12,1.0,-0.62,-0.46,-0.06,[256,128]);
-const mC=makeMirror('C',0.25,0.07,0,1.33,-0.55,-0.25,0.1,[256,64]);
-mirrors.forEach(m=>{ const arm=box(0.12,0.03,0.03,cTrim); if(m.name!=='C'){ arm.position.set(m.name==='L'?-halfW-0.05:halfW+0.05,0.98,-0.62+cz); body.add(arm);} });
+// крупнее и выше линии двери, за основанием стойки A — видны через переднюю часть бокового окна
+const mL=makeMirror('L',0.23,0.15,-halfW-0.1,1.08,-0.76,0.27,-0.06,[384,256]);
+const mR=makeMirror('R',0.25,0.16,halfW+0.1,1.08,-0.76,-0.46,-0.05,[384,256]);
+const mC=makeMirror('C',0.30,0.085,0,1.33,-0.55,-0.25,0.1,[384,112]);
+mirrors.forEach(m=>{ const arm=box(0.12,0.03,0.04,cTrim); if(m.name!=='C'){ arm.position.set(m.name==='L'?-halfW-0.03:halfW+0.03,1.02,-0.80+cz); body.add(arm);} });
 
 const tmpV=new THREE.Vector3(), tmpN=new THREE.Vector3(), tmpE=new THREE.Vector3(), tmpQ=new THREE.Quaternion();
 function updateMirrors(){
@@ -630,18 +685,67 @@ function updateMirrors(){
   });
 }
 function renderMirrors(){
+  const ov=outside.visible;
   mirrors.forEach(m=>{
     m.grp.visible=false;
+    outside.visible = m.name!=='C';          // в боковых зеркалах виден свой борт, салонное смотрит сквозь машину
     renderer.setRenderTarget(m.rt); renderer.render(scene,m.cam);
     m.grp.visible=true;
   });
+  outside.visible=ov;
   renderer.setRenderTarget(null);
 }
 
+/* ===================== Виртуальные зеркала (панели вверху экрана) =====================
+   Отдельные камеры на машине смотрят назад; картинка отражается по горизонтали, как в зеркале. */
+const hudScene=new THREE.Scene(), hudCam=new THREE.OrthographicCamera(0,1,1,0,-1,1);
+const vmirrors=[];
+function makeVM(name,x,y,z,yawOff,fov,aspect,res){
+  const cam=new THREE.PerspectiveCamera(fov,aspect,0.1,250); cam.rotation.order='YXZ';
+  cam.position.set(x,y,z); cam.rotation.set(-0.05, Math.PI+yawOff, 0); car.add(cam);
+  const rt=new THREE.WebGLRenderTarget(res[0],res[1]); rt.texture.wrapS=THREE.RepeatWrapping; rt.texture.repeat.x=-1; rt.texture.offset.x=1;
+  const frame=new THREE.Mesh(new THREE.PlaneGeometry(1,1), new THREE.MeshBasicMaterial({color:0x0c0d10, depthTest:false})); frame.renderOrder=0;
+  const glass=new THREE.Mesh(new THREE.PlaneGeometry(1,1), new THREE.MeshBasicMaterial({map:rt.texture, depthTest:false})); glass.renderOrder=1;
+  hudScene.add(frame); hudScene.add(glass);
+  const v={name,cam,rt,frame,glass,aspect}; vmirrors.push(v); return v;
+}
+// левое и правое — с места наружных зеркал, чуть наружу; центральное — над задним сиденьем
+makeVM('L',-halfW-0.12,1.06,-0.76+cz,-0.16,24,2.0,[512,256]);
+makeVM('C',0,1.36,0.6+cz,0,20,3.4,[512,150]);
+makeVM('R',halfW+0.12,1.06,-0.76+cz,0.16,24,2.0,[512,256]);
+let vmRect={bottom:0};
+function layoutVM(){
+  const W=innerWidth, H=innerHeight; hudCam.right=W; hudCam.top=H; hudCam.updateProjectionMatrix();
+  const k=S.vmSize, top=52, gap=8;
+  const hS=Math.min(H*0.2, 96)*k, wS=hS*2.0, hC=hS*0.62, wC=hC*3.4;
+  let x=(W-(wS*2+wC+gap*2))/2;
+  vmirrors.forEach(v=>{
+    const w=v.name==='C'?wC:wS, h=v.name==='C'?hC:hS;
+    const cx=x+w/2, cy=H-top-h/2;
+    v.glass.scale.set(w,h,1); v.glass.position.set(cx,cy,0);
+    v.frame.scale.set(w+6,h+6,1); v.frame.position.set(cx,cy,-0.1);
+    x+=w+gap;
+  });
+  vmRect.bottom=top+hS;
+  const dbg=document.getElementById('debug'); dbg.style.top=(S.vmirrors? vmRect.bottom+8 : 6)+'px';
+  document.getElementById('toast').style.top=(S.vmirrors? vmRect.bottom+8 : 50)+'px';
+}
+function renderVM(){
+  const ov=outside.visible, bv=body.visible;
+  outside.visible=true; body.visible=false;
+  vmirrors.forEach(v=>{ outside.visible = v.name!=='C'; renderer.setRenderTarget(v.rt); renderer.render(scene,v.cam); });
+  outside.visible=ov; body.visible=bv; renderer.setRenderTarget(null);
+}
+function drawVM(){
+  renderer.autoClear=false; renderer.render(hudScene,hudCam); renderer.autoClear=true;
+}
+
 /* ===================== Камера ===================== */
-let viewMode='cab';
+let viewMode='cab', camYaw=0;
+const angDiff=(a,b)=>{ let d=a-b; while(d>Math.PI)d-=2*Math.PI; while(d<-Math.PI)d+=2*Math.PI; return d; };
 const VIEW_NAMES={cab:'Салон', chase:'Сзади', top:'Сверху'};
 function updateCamera(dt){
+  body.visible = viewMode==='cab';
   if(viewMode==='cab'){
     outside.visible=false;
     if(camera.parent!==car) car.add(camera);
@@ -659,8 +763,13 @@ function updateCamera(dt){
     if(camera.parent!==scene) scene.add(camera);
     const fx=-Math.sin(st.yaw), fz=-Math.cos(st.yaw);
     const cx=st.x+fx*CAR.wheelbase/2, czz=st.z+fz*CAR.wheelbase/2;
-    if(viewMode==='chase'){ camera.position.set(cx-fx*8, st.y+3.4, czz-fz*8); camera.lookAt(cx+fx*4, st.y+0.8, czz+fz*4); }
-    else { camera.position.set(cx, 34, czz+0.01); camera.lookAt(cx, 0, czz); }
+    // камера плавно догоняет курс машины, чтобы не дёргалась при руле в упор
+    camYaw += angDiff(st.yaw, camYaw)*(1-Math.pow(0.03,dt));
+    const kx=-Math.sin(camYaw), kz=-Math.cos(camYaw);
+    if(viewMode==='chase'){ camera.position.set(cx-kx*6.2, st.y+2.6, czz-kz*6.2); camera.lookAt(cx+kx*3, st.y+0.7, czz+kz*3); }
+    else {   // сверху, по курсу машины (нос всегда вверх), как в Oson Prava, но ближе и с наклоном
+      camera.position.set(cx-kx*2.2, st.y+S.topH, czz-kz*2.2); camera.lookAt(cx+kx*1.2, st.y, czz+kz*1.2);
+    }
   }
   if(camera.fov!==S.fov){ camera.fov=S.fov; camera.updateProjectionMatrix(); }
 }
@@ -829,8 +938,9 @@ function onMotion(e){
   let d=gyroRaw-gyroZero; while(d>180)d-=360; while(d<-180)d+=360;
   if(S.invert) d=-d;
   const dz=S.dead;
-  const s = Math.abs(d)<dz ? 0 : (d-Math.sign(d)*dz)/(S.gyroMax-dz);
-  input.gyroSteer = clamp(s,-1,1);
+  let s = Math.abs(d)<dz ? 0 : (d-Math.sign(d)*dz)/(S.gyroMax-dz);
+  s = clamp(s,-1,1); s = Math.sign(s)*Math.pow(Math.abs(s), S.gyroCurve);   // кривая: точнее около центра
+  input.gyroSteer += (s-input.gyroSteer)*0.35;                             // сглаживание дрожания датчика
 }
 async function enableGyro(){
   try{
@@ -847,7 +957,7 @@ function calibrate(){ gyroZero=gyroRaw; input.gyroSteer=0; wAccum=0; input.scree
 const $=id=>document.getElementById(id);
 function ignBtn(){ $('bIgn').classList.toggle('on',st.running); }
 function tap(el,fn){ el.addEventListener('pointerdown',e=>{ e.preventDefault(); fn(); }); }
-function cycleView(){ viewMode = viewMode==='cab'?'chase':viewMode==='chase'?'top':'cab'; $('bView').textContent=VIEW_NAMES[viewMode]; }
+function cycleView(){ camYaw=st.yaw; viewMode = viewMode==='cab'?'chase':viewMode==='chase'?'top':'cab'; $('bView').textContent=VIEW_NAMES[viewMode]; }
 tap($('bIgn'),startEngine);
 tap($('bHand'),()=>{ st.hand=!st.hand; $('bHand').classList.toggle('on',st.hand); });
 tap($('bBelt'),()=>{ st.belt=!st.belt; $('bBelt').classList.toggle('on',st.belt); });
@@ -861,7 +971,7 @@ $('bClose').addEventListener('click',()=>{ $('settings').style.display='none'; s
 
 function resetCar(){
   Object.assign(st,{x:START.x,z:-START.y,yaw:0,v:0,rpm:0,running:false,cranking:0,gear:'N',hand:true,rollback:0,rollbackMax:0,errors:[],msgT:0});
-  knobPos.x=0; knobPos.y=0; rollbackFlag=false; beltFlag=false; handFlag=false; curbContact=false;
+  knobPos.x=0; knobPos.y=0; rollbackFlag=false; beltFlag=false; handFlag=false; curbContact=false; camYaw=0;
   $('bHand').classList.add('on'); ignBtn(); computerDirty=true; msg('Машина на старте');
 }
 
@@ -894,9 +1004,11 @@ window.addEventListener('keyup',e=>{
 /* ===================== Окно настроек ===================== */
 const SLIDERS={
   setSeat:[['seatZ','Вперёд / назад',-0.2,0.2,0.01,'м'],['seatY','Высота',-0.15,0.15,0.01,'м'],['seatX','Влево / вправо',-0.12,0.12,0.01,'м'],
-           ['fov','Угол обзора',45,100,1,'°'],['lookSens','Скорость поворота головы',0.4,2.5,0.1,'×']],
+           ['fov','Угол обзора',45,100,1,'°'],['lookSens','Скорость поворота головы',0.4,2.5,0.1,'×'],['topH','Высота камеры «Сверху»',6,30,1,'м']],
   setMirror:[['mirL','Левое',-20,20,1,'°'],['mirR','Правое',-20,20,1,'°'],['mirC','Салонное',-15,15,1,'°'],['mirPitch','Все: вверх / вниз',-10,10,1,'°']],
-  setSteer:[['gyroMax','Наклон до упора руля',15,90,1,'°'],['dead','Мёртвая зона',0,10,0.5,'°']]
+  setSteer:[['gyroMax','Наклон до упора руля',15,90,1,'°'],['dead','Мёртвая зона',0,10,0.5,'°'],
+            ['gyroCurve','Точность у центра',1,2,0.1,'×'],['steerSpeed','Скорость руля',300,1200,10,'°/с']],
+  setVM:[['vmSize','Размер виртуальных зеркал',0.6,1.6,0.05,'×']]
 };
 Object.entries(SLIDERS).forEach(([host,list])=>{
   const h=$(host);
@@ -905,7 +1017,7 @@ Object.entries(SLIDERS).forEach(([host,list])=>{
     row.innerHTML=`<label>${label}</label><input type="range" min="${min}" max="${max}" step="${step}" value="${S[k]}"><span class="val"></span>`;
     const inp=row.querySelector('input'), val=row.querySelector('.val');
     const show=()=>{ val.textContent=(+S[k]).toFixed(step<1?2:0).replace(/\.?0+$/,'')+u; };
-    inp.addEventListener('input',()=>{ S[k]=+inp.value; show(); });
+    inp.addEventListener('input',()=>{ S[k]=+inp.value; show(); if(k==='vmSize') layoutVM(); });
     show(); h.appendChild(row);
   });
 });
@@ -913,13 +1025,16 @@ function seg(id,key,num){
   const el=$(id);
   el.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{ S[key]=num?+b.dataset.v:b.dataset.v; applySettingsUI(); }));
 }
-seg('segSteer','steerMode',false); seg('segInv','invert',true); seg('segLook','lookReturn',true); seg('segToast','toast',true); seg('segDbg','debug',true); seg('segMap','minimap',true);
+seg('segSteer','steerMode',false); seg('segInv','invert',true); seg('segLook','lookReturn',true); seg('segToast','toast',true); seg('segDbg','debug',true); seg('segMap','minimap',true); seg('segVM','vmirrors',true);
 function applySettingsUI(){
-  [['segSteer','steerMode'],['segInv','invert'],['segLook','lookReturn'],['segToast','toast'],['segDbg','debug'],['segMap','minimap']].forEach(([id,k])=>{
+  [['segSteer','steerMode'],['segInv','invert'],['segLook','lookReturn'],['segToast','toast'],['segDbg','debug'],['segMap','minimap'],['segVM','vmirrors']].forEach(([id,k])=>{
     $(id).querySelectorAll('button').forEach(b=>b.classList.toggle('sel', String(S[k])===b.dataset.v));
   });
-  wheelUI.style.display = S.steerMode==='wheel'?'block':'none';
+  // экранный руль: в режиме гироскопа он только показывает положение руля
+  wheelUI.style.display='block';
+  wheelUI.classList.toggle('ind', S.steerMode!=='wheel');
   $('debug').style.display = S.debug?'block':'none';
+  if(typeof layoutVM==='function') layoutVM();
   saveS();
 }
 applySettingsUI();
@@ -938,7 +1053,7 @@ $('bStart').addEventListener('click',async()=>{
 /* ===================== Цикл ===================== */
 function resize(){
   const w=window.innerWidth,h=window.innerHeight;
-  renderer.setSize(w,h); camera.aspect=w/h; camera.updateProjectionMatrix();
+  renderer.setSize(w,h); camera.aspect=w/h; camera.updateProjectionMatrix(); layoutVM();
 }
 window.addEventListener('resize',resize); resize();
 
@@ -957,8 +1072,12 @@ function loop(now){
 
   updateCamera(dt);
   frame++;
-  if(viewMode==='cab'){ updateMirrors(); if(frame%2===0) renderMirrors(); }
+  // зеркала по очереди: чётные кадры — в салоне, нечётные — виртуальные
+  if(viewMode==='cab'){ updateMirrors(); if(frame%2===0 || !S.vmirrors) renderMirrors(); }
+  if(S.vmirrors && (frame%2===1 || viewMode!=='cab')) renderVM();
   renderer.render(scene,camera);
+  if(S.vmirrors) drawVM();
+  frontWheels.forEach(w=>{ w.rotation.y=-st.steerWheel*CAR.maxSteerDeg*Math.PI/180; });
 
   slowT+=dt;
   if(slowT>0.1){ slowT=0; drawCluster(); drawMinimap(); if(computerDirty||st.msgT>0){ drawComputer(); computerDirty=false; } }
